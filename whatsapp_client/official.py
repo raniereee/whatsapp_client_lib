@@ -54,6 +54,50 @@ class Message:
     contacts = None
 
 
+# Lista interativa da Meta: título da linha até 24 caracteres, descrição até
+# 72, id até 200. O clique devolve o título, e não o texto que o app mandou.
+LIST_ROW_TITLE_MAX = 24
+LIST_ROW_DESCRIPTION_MAX = 72
+LIST_ROW_ID_MAX = 200
+_LIST_ROW_TEXT_SEPARATOR = "+"
+
+
+def list_rows_payload(rows):
+    """Linhas da lista no formato da Meta.
+
+    Linha que passa de 24 caracteres tem o título cortado com "…", e o texto
+    inteiro vai no id (depois do "+") e na descrição. Sem isso, duas granjas
+    "Ricardo Dalla Costa UND01" e "UND02" viravam o mesmo título, o clique
+    voltava "Ricardo Dalla Costa UND…", casava com as duas e o bot reabria a
+    lista: 6 cliques em loop em 09/12/2026. O id carrega o texto inteiro pro
+    `decode_msg` devolver o que o app mandou; a descrição mostra o nome
+    inteiro ao usuário, que antes via duas linhas iguais."""
+    payload = []
+    for row in rows:
+        row_id = uuid.uuid4().hex
+        if len(row) <= LIST_ROW_TITLE_MAX:
+            payload.append({"id": row_id, "title": row})
+            continue
+        item = {"id": row_id, "title": row[: LIST_ROW_TITLE_MAX - 1] + "…"}
+        full_id = f"{row_id}{_LIST_ROW_TEXT_SEPARATOR}{row}"
+        if len(full_id) <= LIST_ROW_ID_MAX:
+            item["id"] = full_id
+        item["description"] = row if len(row) <= LIST_ROW_DESCRIPTION_MAX else row[: LIST_ROW_DESCRIPTION_MAX - 1] + "…"
+        payload.append(item)
+    return payload
+
+
+def row_text_from_list_reply(list_reply):
+    """Texto da linha clicada: o inteiro, quando o id o carrega (linha cortada
+    no título, ver `list_rows_payload`); senão o título."""
+    row_id = list_reply.get("id") or ""
+    if _LIST_ROW_TEXT_SEPARATOR in row_id:
+        full_text = row_id.split(_LIST_ROW_TEXT_SEPARATOR, 1)[1]
+        if full_text:
+            return full_text
+    return list_reply.get("title")
+
+
 def decode_msg(infos):
     m = Message()
     m.msisdn = infos.get("from")
@@ -72,8 +116,8 @@ def decode_msg(infos):
         if interactive.get("type") == "list_reply":
             # {'type': 'list_reply', 'list_reply': {'id': '3437712b9441402687e95abb9cfb3a51', 'title': 'Alarmes ocorridos'}
             list_reply = interactive.get("list_reply")
-            m.text = list_reply.get("title")
             unique_id = list_reply.get("id", "")
+            m.text = row_text_from_list_reply(list_reply)
             m.unique_id = unique_id.split("+")[0]
 
         elif interactive.get("type") == "button_reply":
@@ -501,11 +545,10 @@ def send_list(
     WAPP_NUMBER_ID = channel
     META_API_KEY = config.APIS_AVAILABLE.get(channel, "")
     log.info(f"Sending list message to {phone_number}: {message}")
-    # Meta limita lista interativa a 10 rows; title máx 24 chars.
+    # Meta limita lista interativa a 10 rows; título da linha em list_rows_payload.
     # Defensivo: trunca pra não dar 400 da API. Caller deve idealmente
     # cuidar disso e avisar o user que a lista foi truncada.
     META_LIST_MAX_ROWS = 10
-    META_LIST_TITLE_MAX = 24
     if len(rows) > META_LIST_MAX_ROWS:
         log.warning(
             "send_list truncando rows acima do limite Meta",
@@ -514,10 +557,7 @@ def send_list(
             phone=phone_number,
         )
         rows = rows[:META_LIST_MAX_ROWS]
-    buttons_payload = []
-    for row in rows:
-        title = row if len(row) <= META_LIST_TITLE_MAX else row[: META_LIST_TITLE_MAX - 1] + "…"
-        buttons_payload.append({"id": uuid.uuid4().hex, "title": title})
+    buttons_payload = list_rows_payload(rows)
 
     wamid = None
     data = None
@@ -1152,7 +1192,6 @@ def send_list_by_bsuid(
     META_API_KEY = config.APIS_AVAILABLE.get(channel, "")
     log.info(f"Sending list to BSUID {bsuid}: {message}")
     META_LIST_MAX_ROWS = 10
-    META_LIST_TITLE_MAX = 24
     if len(rows) > META_LIST_MAX_ROWS:
         log.warning(
             "send_list_by_bsuid truncando rows acima do limite Meta",
@@ -1161,10 +1200,7 @@ def send_list_by_bsuid(
             bsuid=bsuid,
         )
         rows = rows[:META_LIST_MAX_ROWS]
-    buttons_payload = []
-    for row in rows:
-        title = row if len(row) <= META_LIST_TITLE_MAX else row[: META_LIST_TITLE_MAX - 1] + "…"
-        buttons_payload.append({"id": uuid.uuid4().hex, "title": title})
+    buttons_payload = list_rows_payload(rows)
 
     wamid = None
     data = None
